@@ -1,145 +1,77 @@
 
+from pathlib import Path
+
+import cv2
 import numpy as np
-from uuid import uuid4
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MODEL_PATH = (
+    PROJECT_ROOT
+    / "models"
+    / "face_recognition_sface_2021dec.onnx"
+)
 
 
 class FaceRecognizer:
-    def __init__(
-        self,
-        similarity_threshold=0.45,
-        saved_profiles=None,
-    ):
-        self.similarity_threshold = similarity_threshold
-        self.people = []
-        self.saved_profiles = saved_profiles or []
-
-    def add_face(self, image_name, face_index, embedding):
-        if embedding is None:
-            return None
-
-        embedding = np.asarray(
-            embedding, dtype=np.float32
-        ).flatten()
-
-        norm = np.linalg.norm(embedding)
-        if norm == 0:
-            return None
-
-        embedding = embedding / norm
-
-        # First, compare against profiles saved from earlier scans.
-        best_profile = None
-        best_score = -1.0
-
-        for profile in self.saved_profiles:
-            saved_embedding = np.asarray(
-                profile["embedding"], dtype=np.float32
-            ).flatten()
-
-            saved_norm = np.linalg.norm(saved_embedding)
-            if saved_norm == 0:
-                continue
-
-            saved_embedding = saved_embedding / saved_norm
-            score = float(np.dot(embedding, saved_embedding))
-
-            if score > best_score:
-                best_score = score
-                best_profile = profile
-
-        if (
-            best_profile is not None
-            and best_score >= self.similarity_threshold
-        ):
-            person_id = best_profile["person_id"]
-            person_name = best_profile.get("name", "Unknown")
-
-            person = self._get_or_create_person(
-                person_id,
-                person_name,
+    def __init__(self):
+        if not MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"SFace model not found: {MODEL_PATH}"
             )
-        else:
-            # If no saved profile matches, compare against groups
-            # already created during this scan.
-            best_person = None
-            best_score = -1.0
 
-            for candidate in self.people:
-                scores = [
-                    float(np.dot(embedding, saved_embedding))
-                    for saved_embedding in candidate["embeddings"]
-                ]
+        self.model = cv2.FaceRecognizerSF.create(
+            str(MODEL_PATH),
+            "",
+        )
 
-                score = max(scores)
+    def extract_embedding(self, image, bbox):
+        """
+        Extract a normalized feature vector from one detected face.
 
-                if score > best_score:
-                    best_score = score
-                    best_person = candidate
+        bbox format: (x1, y1, x2, y2)
+        """
+        if image is None or image.size == 0:
+            return None
 
-            if (
-                best_person is not None
-                and best_score >= self.similarity_threshold
-            ):
-                person = best_person
-            else:
-                person = {
-                    "person_id": str(uuid4()),
-                    "name": None,
-                    "embeddings": [],
-                    "photos": set(),
-                    "face_detections": 0,
-                    "matched_saved_profile": False,
-                }
-                self.people.append(person)
+        x1, y1, x2, y2 = bbox
 
-        person["embeddings"].append(embedding)
-        person["photos"].add(image_name)
-        person["face_detections"] += 1
+        face_box = np.array(
+            [x1, y1, x2 - x1, y2 - y1],
+            dtype=np.int32,
+        )
 
-        return person["person_id"]
+        try:
+            aligned_face = self.model.alignCrop(image, face_box)
+            embedding = self.model.feature(aligned_face)
 
-    def _get_or_create_person(self, person_id, name):
-        for person in self.people:
-            if person["person_id"] == person_id:
-                return person
+            embedding = embedding.astype(np.float32).flatten()
+            norm = np.linalg.norm(embedding)
 
-        person = {
-            "person_id": person_id,
-            "name": name,
-            "embeddings": [],
-            "photos": set(),
-            "face_detections": 0,
-            "matched_saved_profile": True,
-        }
+            if norm == 0:
+                return None
 
-        self.people.append(person)
-        return person
+            return embedding / norm
 
-    def name_person(self, person_id, name):
-        name = name.strip()
+        except cv2.error as error:
+            print(f"Face feature extraction failed: {error}")
+            return None
 
-        if not name:
-            raise ValueError("Name cannot be empty.")
+    def compare_embeddings(self, embedding1, embedding2):
+        """Return cosine similarity between two face embeddings."""
+        if embedding1 is None or embedding2 is None:
+            return None
 
-        for person in self.people:
-            if person["person_id"] == person_id:
-                person["name"] = name
-                return
+        vector1 = np.asarray(embedding1, dtype=np.float32).flatten()
+        vector2 = np.asarray(embedding2, dtype=np.float32).flatten()
 
-        raise KeyError(f"Unknown person ID: {person_id}")
+        if vector1.shape != vector2.shape:
+            raise ValueError("Embedding dimensions do not match.")
 
-    def get_summary(self):
-        return [
-            {
-                "person_id": person["person_id"],
-                "name": person["name"],
-                "photo_count": len(person["photos"]),
-                "face_detections": person["face_detections"],
-                "photos": sorted(person["photos"]),
-                "matched_saved_profile": person[
-                    "matched_saved_profile"
-                ],
-                "embeddings": person["embeddings"],
-            }
-            for person in self.people
-        ]
+        norm1 = np.linalg.norm(vector1)
+        norm2 = np.linalg.norm(vector2)
+
+        if norm1 == 0 or norm2 == 0:
+            return None
+
+        return float(np.dot(vector1, vector2) / (norm1 * norm2))

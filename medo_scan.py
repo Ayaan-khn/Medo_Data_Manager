@@ -135,13 +135,18 @@ def main():
             "embeddings": [],
         }
 
-        for embedding in person["embeddings"]:
+        registry.people[person_id] = {
+            "name": name,
+            "embeddings": [],
+        }
+
+        for embedding in person.get("embeddings", []):
             registry.add_embedding(person_id, embedding)
 
-        # Ensure the profile exists even if no embeddings were saved.
         registry.save()
         matcher.name_person(person_id, name)
 
+        # Ensure the profile exists even if no embeddings were saved.
     print("\n========== MEDO SCAN SUMMARY ==========")
     print(f"Photos found:          {len(image_paths)}")
     print(f"Photos scanned:        {scanned}")
