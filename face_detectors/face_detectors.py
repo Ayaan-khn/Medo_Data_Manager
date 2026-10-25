@@ -1,111 +1,59 @@
+"""OpenCV YuNet face detection, including landmarks required by SFace."""
 
 from pathlib import Path
+import sys
 
 import cv2
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-MODEL_DIR = PROJECT_ROOT / "models"
+def resource_root() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
 
-SSD_CONFIG = MODEL_DIR / "deploy.prototxt"
-SSD_WEIGHTS = MODEL_DIR / "face_detection_ssd.caffemodel"
+
+MODEL_PATH = resource_root() / "models" / "face_detection_yunet.onnx.onnx"
 
 
 class FaceDetector:
-    def __init__(self, confidence_threshold=0.60):
-        if not SSD_CONFIG.exists():
-            raise FileNotFoundError(
-                f"SSD configuration not found: {SSD_CONFIG}"
-            )
-
-        if not SSD_WEIGHTS.exists():
-            raise FileNotFoundError(
-                f"SSD weights not found: {SSD_WEIGHTS}"
-            )
-
-        self.confidence_threshold = confidence_threshold
-
-        self.net = cv2.dnn.readNetFromCaffe(
-            str(SSD_CONFIG),
-            str(SSD_WEIGHTS),
+    def __init__(self, confidence_threshold=0.60, model_path: Path | str | None = None):
+        self.model_path = Path(model_path) if model_path else MODEL_PATH
+        if not self.model_path.is_file():
+            raise FileNotFoundError(f"YuNet face detector model not found: {self.model_path}")
+        if not hasattr(cv2, "FaceDetectorYN"):
+            raise RuntimeError("This OpenCV build does not provide FaceDetectorYN (YuNet support).")
+        self.confidence_threshold = float(confidence_threshold)
+        self.net = cv2.FaceDetectorYN.create(
+            str(self.model_path), "", (320, 320), self.confidence_threshold, 0.3, 5000
         )
 
     def detect_faces(self, image):
-        """
-        Return detected faces as dictionaries containing
-        bounding boxes and confidence scores.
-        """
         if image is None or image.size == 0:
             return []
-
         height, width = image.shape[:2]
-
-        blob = cv2.dnn.blobFromImage(
-            image,
-            scalefactor=1.0,
-            size=(300, 300),
-            mean=(104.0, 177.0, 123.0),
-            swapRB=False,
-            crop=False,
-        )
-
-        self.net.setInput(blob)
-        detections = self.net.forward()
-
+        self.net.setInputSize((width, height))
+        _, detections = self.net.detect(image)
+        if detections is None:
+            return []
         faces = []
-
-        for i in range(detections.shape[2]):
-            confidence = float(detections[0, 0, i, 2])
-
-            if confidence < self.confidence_threshold:
-                continue
-
-            x1 = int(detections[0, 0, i, 3] * width)
-            y1 = int(detections[0, 0, i, 4] * height)
-            x2 = int(detections[0, 0, i, 5] * width)
-            y2 = int(detections[0, 0, i, 6] * height)
-
-            # Keep coordinates inside the image.
-            x1 = max(0, min(x1, width - 1))
-            y1 = max(0, min(y1, height - 1))
-            x2 = max(0, min(x2, width))
-            y2 = max(0, min(y2, height))
-
+        for row in detections:
+            x, y, w, h = (float(item) for item in row[:4])
+            x1, y1 = max(0, int(x)), max(0, int(y))
+            x2, y2 = min(width, int(x + w)), min(height, int(y + h))
             if x2 <= x1 or y2 <= y1:
                 continue
-
             faces.append({
                 "bbox": (x1, y1, x2, y2),
-                "confidence": confidence,
+                "confidence": float(row[14]),
+                # The complete YuNet row contains the 5 landmarks that SFace needs.
+                "face_data": row.astype("float32").tolist(),
             })
-
         return faces
 
     @staticmethod
     def draw_faces(image, faces):
-        """Draw boxes on a copy, preserving the original image."""
         preview = image.copy()
-
         for face in faces:
             x1, y1, x2, y2 = face["bbox"]
-            confidence = face["confidence"]
-
-            cv2.rectangle(
-                preview,
-                (x1, y1),
-                (x2, y2),
-                (0, 255, 0),
-                2,
-            )
-
-            cv2.putText(
-                preview,
-                f"Face {confidence:.2f}",
-                (x1, max(y1 - 10, 20)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                (0, 255, 0),
-                2,
-            )
-
+            cv2.rectangle(preview, (x1, y1), (x2, y2), (0, 200, 120), 3)
         return preview

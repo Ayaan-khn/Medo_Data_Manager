@@ -25,6 +25,9 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+.local-backups/
+output/
+*.spec
 
 # PyCharm local state (keep shared project configuration)
 .idea/workspace.xml
