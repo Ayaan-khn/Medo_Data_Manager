@@ -41,6 +41,30 @@ def best_profile_match(embedding, profiles, threshold: float = 0.55, margin: flo
     return ranked[0]
 
 
+def best_profile_suggestion(embedding, profiles, minimum: float = 0.36, margin: float = 0.08):
+    """Return a named profile as a review suggestion, never as an assignment."""
+    vector = normalized_vector(embedding)
+    per_person: dict[str, float] = {}
+    for profile in profiles:
+        if profile.get("identity_status") != "named":
+            continue
+        try:
+            candidate = normalized_vector(profile["embedding"])
+            if candidate.shape != vector.shape:
+                continue
+            person_id = str(profile["person_id"])
+            score = float(np.dot(vector, candidate))
+            per_person[person_id] = max(score, per_person.get(person_id, -1.0))
+        except (KeyError, TypeError, ValueError):
+            continue
+    ranked = sorted(per_person.items(), key=lambda item: item[1], reverse=True)
+    if not ranked or ranked[0][1] < minimum:
+        return None
+    if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < margin:
+        return None
+    return ranked[0]
+
+
 class FaceMatcher:
     """Build stable face groups and match them against persisted embeddings."""
 

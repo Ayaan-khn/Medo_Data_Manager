@@ -1,16 +1,18 @@
 
 from pathlib import Path
+import sys
 
 import cv2
 import numpy as np
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-MODEL_PATH = (
-    PROJECT_ROOT
-    / "models"
-    / "face_recognition_sface_2021dec.onnx"
-)
+def resource_root() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
+
+
+MODEL_PATH = resource_root() / "models" / "face_recognition_sface_2021dec.onnx"
 
 
 class FaceRecognizer:
@@ -25,24 +27,24 @@ class FaceRecognizer:
             "",
         )
 
-    def extract_embedding(self, image, bbox):
+    def extract_embedding(self, image, face):
         """
-        Extract a normalized feature vector from one detected face.
+        Extract a normalized SFace feature from a YuNet face record.
 
-        bbox format: (x1, y1, x2, y2)
+        SFace alignment requires the complete 15-value YuNet row: box,
+        five landmarks, and detector confidence. A bbox alone is not enough.
         """
         if image is None or image.size == 0:
             return None
-
-        x1, y1, x2, y2 = bbox
-
-        face_box = np.array(
-            [x1, y1, x2 - x1, y2 - y1],
-            dtype=np.int32,
-        )
+        face_data = face.get("face_data") if isinstance(face, dict) else face
+        if face_data is None:
+            return None
+        face_row = np.asarray(face_data, dtype=np.float32).reshape(-1)
+        if face_row.size != 15 or not np.isfinite(face_row).all():
+            return None
 
         try:
-            aligned_face = self.model.alignCrop(image, face_box)
+            aligned_face = self.model.alignCrop(image, face_row)
             embedding = self.model.feature(aligned_face)
 
             embedding = embedding.astype(np.float32).flatten()
@@ -54,7 +56,6 @@ class FaceRecognizer:
             return embedding / norm
 
         except cv2.error as error:
-            print(f"Face feature extraction failed: {error}")
             return None
 
     def compare_embeddings(self, embedding1, embedding2):

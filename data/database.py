@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ def now_utc() -> str:
 class Database:
     """Small transaction-oriented repository; each operation owns a connection."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, root: Path | str, legacy_registry: Path | None = None):
         self.root = Path(root).expanduser().resolve()
@@ -35,12 +36,20 @@ class Database:
         if legacy_registry is not None:
             self.migrate_legacy_registry(Path(legacy_registry))
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self):
         connection = sqlite3.connect(self.db_path, timeout=30)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 30000")
-        return connection
+        try:
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
         with self._lock, self.connect() as db:
@@ -60,6 +69,7 @@ class Database:
                     width INTEGER, height INTEGER, capture_time TEXT,
                     scan_status TEXT NOT NULL DEFAULT 'indexed',
                     managed_copy_path TEXT, content_hash TEXT,
+                    favorite INTEGER NOT NULL DEFAULT 0,
                     first_seen_at TEXT NOT NULL, last_scanned_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS photos_filename_idx ON photos(filename COLLATE NOCASE);
@@ -76,7 +86,8 @@ class Database:
                         REFERENCES photos(photo_id) ON DELETE CASCADE,
                     person_id TEXT REFERENCES people(person_id),
                     bbox TEXT NOT NULL, embedding TEXT, model_version TEXT NOT NULL,
-                    confidence REAL NOT NULL, review_status TEXT NOT NULL DEFAULT 'pending'
+                    confidence REAL NOT NULL, matching_score REAL, suggested_person_id TEXT REFERENCES people(person_id),
+                    review_status TEXT NOT NULL DEFAULT 'pending'
                         CHECK(review_status IN ('pending','unknown','reviewed')),
                     created_at TEXT NOT NULL
                 );
@@ -125,6 +136,9 @@ class Database:
                 );
                 """
             )
+            photo_columns = {row["name"] for row in db.execute("PRAGMA table_info(photos)")}
+            if "favorite" not in photo_columns:
+                db.execute("ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                 (self.SCHEMA_VERSION, now_utc()),
@@ -283,18 +297,21 @@ class Database:
             db.execute("DELETE FROM photo_person WHERE photo_id=?", (photo_id,))
             for face in detections:
                 person_id = face.get("person_id")
+                review_status = "pending"
                 if person_id:
                     db.execute(
                         "INSERT OR IGNORE INTO people(person_id,identity_status,created_at,updated_at) VALUES(?, 'pending', ?, ?)",
                         (person_id, now_utc(), now_utc()),
                     )
+                    group = db.execute("SELECT identity_status FROM people WHERE person_id=?", (person_id,)).fetchone()
+                    review_status = "reviewed" if group and group[0] == "named" else "unknown" if group and group[0] == "unknown" else "pending"
                 db.execute(
                     """INSERT INTO detections(detection_id,photo_id,person_id,bbox,embedding,model_version,
-                    confidence,review_status,created_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+                    confidence,matching_score,suggested_person_id,review_status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                     (face.get("detection_id", str(uuid4())), photo_id, person_id,
                      json.dumps(face["bbox"]), json.dumps(face["embedding"]) if face.get("embedding") else None,
                      face.get("model_version", "sface-128-v1"), float(face.get("confidence", 0.0)),
-                     "pending", now_utc()),
+                     face.get("matching_score"), face.get("suggested_person_id"), review_status, now_utc()),
                 )
                 if person_id:
                     db.execute("INSERT OR IGNORE INTO photo_person(photo_id,person_id) VALUES(?,?)", (photo_id, person_id))
@@ -342,13 +359,14 @@ class Database:
                 raise KeyError("Person was not found.")
 
     def people(self, include_empty: bool = False) -> list[dict[str, Any]]:
-        where = "" if include_empty else "WHERE EXISTS(SELECT 1 FROM detections d WHERE d.person_id=p.person_id)"
+        where = "" if include_empty else "WHERE p.identity_status='named' OR EXISTS(SELECT 1 FROM detections d WHERE d.person_id=p.person_id)"
         with self._lock, self.connect() as db:
             rows = db.execute(
                 f"""SELECT p.person_id,p.display_name,p.relation,p.notes,p.identity_status,p.favorite,
                 COUNT(DISTINCT d.photo_id) AS photo_count,COUNT(d.detection_id) AS detection_count,
                 COUNT(DISTINCT CASE WHEN photos_in_photo.photo_count=1 THEN d.photo_id END) AS solo_photo_count,
-                COUNT(DISTINCT CASE WHEN photos_in_photo.photo_count>1 THEN d.photo_id END) AS mixed_photo_count
+                COUNT(DISTINCT CASE WHEN photos_in_photo.photo_count>1 THEN d.photo_id END) AS mixed_photo_count,
+                MIN(d.photo_id) AS representative_photo_id
                 FROM people p LEFT JOIN detections d ON d.person_id=p.person_id
                 LEFT JOIN (SELECT photo_id,COUNT(DISTINCT person_id) AS photo_count FROM photo_person GROUP BY photo_id) photos_in_photo
                     ON photos_in_photo.photo_id=d.photo_id
@@ -356,6 +374,60 @@ class Database:
                 p.display_name COLLATE NOCASE"""
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def person(self, person_id: str) -> dict[str, Any] | None:
+        return next((item for item in self.people(include_empty=True) if item["person_id"] == person_id), None)
+
+    def get_photo(self, photo_id: str) -> dict[str, Any] | None:
+        with self._lock, self.connect() as db:
+            row = db.execute("SELECT * FROM photos WHERE photo_id=?", (photo_id,)).fetchone()
+        return dict(row) if row else None
+
+    def set_photo_favorite(self, photo_id: str, favorite: bool) -> None:
+        with self._lock, self.connect() as db:
+            cur = db.execute("UPDATE photos SET favorite=? WHERE photo_id=?", (int(bool(favorite)), photo_id))
+            if not cur.rowcount: raise KeyError("Photo was not found.")
+
+    def unassign_detection(self, detection_id: str) -> str:
+        with self._lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT photo_id,person_id FROM detections WHERE detection_id=?", (detection_id,)).fetchone()
+            if not row: raise KeyError("Face detection was not found.")
+            new_group = str(uuid4())
+            db.execute("INSERT INTO people(person_id,identity_status,created_at,updated_at) VALUES(?,'pending',?,?)", (new_group, now_utc(), now_utc()))
+            db.execute("UPDATE detections SET person_id=?,suggested_person_id=NULL,matching_score=NULL,review_status='pending' WHERE detection_id=?", (new_group, detection_id))
+            db.execute("INSERT OR IGNORE INTO photo_person(photo_id,person_id) VALUES(?,?)", (row["photo_id"], new_group))
+            if row["person_id"]:
+                db.execute("DELETE FROM photo_person WHERE photo_id=? AND person_id=? AND NOT EXISTS(SELECT 1 FROM detections WHERE photo_id=? AND person_id=?)",
+                           (row["photo_id"], row["person_id"], row["photo_id"], row["person_id"]))
+        return new_group
+
+    def reassign_detection(self, detection_id: str, person_id: str) -> None:
+        with self._lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            person = db.execute("SELECT identity_status FROM people WHERE person_id=?", (person_id,)).fetchone()
+            if not person or person["identity_status"] != "named": raise KeyError("Choose an existing named person.")
+            row = db.execute("SELECT photo_id,person_id FROM detections WHERE detection_id=?", (detection_id,)).fetchone()
+            if not row: raise KeyError("Face detection was not found.")
+            db.execute("UPDATE detections SET person_id=?,review_status='reviewed',suggested_person_id=NULL WHERE detection_id=?", (person_id, detection_id))
+            db.execute("INSERT OR IGNORE INTO photo_person(photo_id,person_id) VALUES(?,?)", (row["photo_id"], person_id))
+            if row["person_id"]:
+                db.execute("DELETE FROM photo_person WHERE photo_id=? AND person_id=? AND NOT EXISTS(SELECT 1 FROM detections WHERE photo_id=? AND person_id=?)",
+                           (row["photo_id"], row["person_id"], row["photo_id"], row["person_id"]))
+
+    def split_detection(self, detection_id: str) -> str:
+        person_id = str(uuid4())
+        with self._lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT photo_id,person_id FROM detections WHERE detection_id=?", (detection_id,)).fetchone()
+            if not row: raise KeyError("Face detection was not found.")
+            db.execute("INSERT INTO people(person_id,identity_status,created_at,updated_at) VALUES(?,'pending',?,?)", (person_id, now_utc(), now_utc()))
+            db.execute("UPDATE detections SET person_id=?,review_status='pending' WHERE detection_id=?", (person_id, detection_id))
+            db.execute("INSERT OR IGNORE INTO photo_person(photo_id,person_id) VALUES(?,?)", (row["photo_id"], person_id))
+            if row["person_id"]:
+                db.execute("DELETE FROM photo_person WHERE photo_id=? AND person_id=? AND NOT EXISTS(SELECT 1 FROM detections WHERE photo_id=? AND person_id=?)",
+                           (row["photo_id"], row["person_id"], row["photo_id"], row["person_id"]))
+        return person_id
 
     def review_queue(self) -> list[dict[str, Any]]:
         with self._lock, self.connect() as db:
@@ -370,7 +442,7 @@ class Database:
     def detections_for_person(self, person_id: str) -> list[dict[str, Any]]:
         with self._lock, self.connect() as db:
             rows = db.execute(
-                """SELECT d.detection_id,d.photo_id,d.bbox,d.confidence,p.source_path,p.filename
+                """SELECT d.detection_id,d.photo_id,d.bbox,d.confidence,d.matching_score,d.suggested_person_id,p.source_path,p.filename
                 FROM detections d JOIN photos p ON p.photo_id=d.photo_id WHERE d.person_id=? ORDER BY p.filename COLLATE NOCASE""",
                 (person_id,),
             ).fetchall()
@@ -384,6 +456,7 @@ class Database:
     def photos(self, query: str = "", person_id: str | None = None, tag: str | None = None,
                kind: str = "all", limit: int = 500) -> list[dict[str, Any]]:
         clauses, args = [], []
+        if kind == "favorites": clauses.append("p.favorite=1")
         if kind == "photos": clauses.append("p.extension NOT IN ('.mp4','.mov','.avi','.mkv','.wmv','.m4v')")
         if kind == "videos": clauses.append("p.extension IN ('.mp4','.mov','.avi','.mkv','.wmv','.m4v')")
         if person_id:
@@ -394,18 +467,31 @@ class Database:
             args.append(tag.casefold())
         if query.strip():
             tokens = query.strip().casefold()
-            clauses.append("(LOWER(p.filename) LIKE ? OR EXISTS(SELECT 1 FROM photo_person pp JOIN people pe ON pe.person_id=pp.person_id WHERE pp.photo_id=p.photo_id AND (LOWER(COALESCE(pe.display_name,'')) LIKE ? OR LOWER(COALESCE(pe.relation,'')) LIKE ?)) OR EXISTS(SELECT 1 FROM photo_tags pt JOIN tags t ON t.tag_id=pt.tag_id WHERE pt.photo_id=p.photo_id AND LOWER(t.label) LIKE ?))")
-            like = f"%{tokens}%"
-            args.extend([like, like, like, like])
+            if tokens == "mixed":
+                clauses.append("EXISTS(SELECT 1 FROM photo_person mixed_pp WHERE mixed_pp.photo_id=p.photo_id GROUP BY mixed_pp.photo_id HAVING COUNT(DISTINCT mixed_pp.person_id)>1)")
+            else:
+                clauses.append("(LOWER(p.filename) LIKE ? OR EXISTS(SELECT 1 FROM photo_person pp JOIN people pe ON pe.person_id=pp.person_id WHERE pp.photo_id=p.photo_id AND (LOWER(COALESCE(pe.display_name,'')) LIKE ? OR LOWER(COALESCE(pe.relation,'')) LIKE ?)) OR EXISTS(SELECT 1 FROM photo_tags pt JOIN tags t ON t.tag_id=pt.tag_id WHERE pt.photo_id=p.photo_id AND LOWER(t.label) LIKE ?))")
+                like = f"%{tokens}%"
+                args.extend([like, like, like, like])
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         args.append(max(1, min(int(limit), 2000)))
         with self._lock, self.connect() as db:
             rows = db.execute(
                 f"""SELECT p.photo_id,p.source_path,p.filename,p.extension,p.size_bytes,p.width,p.height,p.scan_status,
-                p.managed_copy_path,p.last_scanned_at, (SELECT COUNT(*) FROM detections d WHERE d.photo_id=p.photo_id) face_count,
+                p.managed_copy_path,p.last_scanned_at,p.favorite, (SELECT COUNT(*) FROM detections d WHERE d.photo_id=p.photo_id) face_count,
                 (SELECT GROUP_CONCAT(t.label, ', ') FROM photo_tags pt JOIN tags t ON t.tag_id=pt.tag_id WHERE pt.photo_id=p.photo_id) tags
                 FROM photos p {where} ORDER BY p.last_scanned_at DESC,p.filename COLLATE NOCASE LIMIT ?""", args
             ).fetchall()
+        return [dict(row) for row in rows]
+
+    def all_tags(self) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT t.tag_id,t.label,t.tag_type,t.source,COUNT(pt.photo_id) photo_count FROM tags t LEFT JOIN photo_tags pt ON pt.tag_id=t.tag_id GROUP BY t.tag_id ORDER BY t.tag_type,t.label COLLATE NOCASE").fetchall()
+        return [dict(row) for row in rows]
+
+    def slideshows(self) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT s.*,COUNT(sp.photo_id) photo_count FROM slideshows s LEFT JOIN slideshow_photos sp ON sp.slideshow_id=s.slideshow_id GROUP BY s.slideshow_id ORDER BY s.updated_at DESC").fetchall()
         return [dict(row) for row in rows]
 
     def dashboard(self) -> dict[str, Any]:
@@ -420,6 +506,7 @@ class Database:
             people = db.execute("SELECT identity_status,COUNT(*) c FROM people GROUP BY identity_status").fetchall()
             photos_no_face = db.execute("SELECT COUNT(*) FROM photos p WHERE p.scan_status='scanned' AND NOT EXISTS(SELECT 1 FROM detections d WHERE d.photo_id=p.photo_id)").fetchone()[0]
             mixed = db.execute("SELECT COUNT(*) FROM photo_person GROUP BY photo_id HAVING COUNT(*)>1").fetchall()
+            solo = db.execute("SELECT COUNT(*) FROM photo_person GROUP BY photo_id HAVING COUNT(*)=1").fetchall()
             latest = db.execute("SELECT started_at,status,stats_json,error_summary FROM scan_jobs ORDER BY started_at DESC LIMIT 1").fetchone()
         statuses = {row["identity_status"]: row["c"] for row in people}
         managed_bytes = 0
@@ -433,6 +520,7 @@ class Database:
                           "stats": json.loads(latest["stats_json"] or "{}"), "error": latest["error_summary"]}
         return {**dict(counts), "face_detections": face_count, "named_people": statuses.get("named", 0),
                 "pending_groups": statuses.get("pending", 0), "unknown_groups": statuses.get("unknown", 0),
+                "face_groups": sum(statuses.values()), "solo_photos": len(solo),
                 "no_face_photos": photos_no_face, "mixed_photos": len(mixed), "managed_bytes": managed_bytes,
                 "quota_bytes": 100 * 1024**3, "latest_job": latest_job}
 
@@ -486,9 +574,16 @@ class Database:
         if not 2 <= int(interval) <= 60: raise ValueError("Interval must be between 2 and 60 seconds.")
         slideshow_id = str(uuid4())
         with self._lock, self.connect() as db:
+            unique_ids = list(dict.fromkeys(photo_ids))
+            for photo_id in unique_ids:
+                item = db.execute("SELECT extension FROM photos WHERE photo_id=?", (photo_id,)).fetchone()
+                if not item:
+                    raise KeyError("A selected slideshow photo was not found.")
+                if item["extension"] in {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".m4v"}:
+                    raise ValueError("Saved slideshows can contain photos only.")
             db.execute("INSERT INTO slideshows VALUES(?,?,?,?,?,?)", (slideshow_id,name,theme,int(interval),now_utc(),now_utc()))
             db.executemany("INSERT OR IGNORE INTO slideshow_photos(slideshow_id,photo_id,position) VALUES(?,?,?)",
-                           [(slideshow_id, pid, i) for i, pid in enumerate(dict.fromkeys(photo_ids))])
+                           [(slideshow_id, pid, i) for i, pid in enumerate(unique_ids)])
         return slideshow_id
 
     def get_slideshow(self, slideshow_id: str) -> dict[str, Any] | None:
