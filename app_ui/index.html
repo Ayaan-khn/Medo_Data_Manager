@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#171615"><title>Medo — Personal Memory Library</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar">
+  <div class="brand"><div class="mark">m</div><div><b>medo</b><small>MEMORY LIBRARY</small></div></div>
+  <p class="navlabel">WORKSPACE</p>
+  <nav>
+    <button class="nav active" data-view="home"><i>⌂</i>Home</button>
+    <button class="nav" data-view="library"><i>▦</i>Library <span class="count">11</span></button>
+    <button class="nav" data-view="people"><i>♙</i>People</button>
+    <button class="nav" data-view="events"><i>▣</i>Events</button>
+    <button class="nav" data-view="timeline"><i>◷</i>Timeline</button>
+  </nav>
+  <p class="navlabel spaced">MANAGE</p>
+  <nav><button class="nav" data-view="imports"><i>⇧</i>Scan & imports</button><button class="nav" data-view="settings"><i>⚙</i>Settings</button></nav>
+  <div class="sidebottom"><div class="privacy"><span>●</span><div><b>Private by design</b><small>Stored on this device</small></div></div><div class="profile"><div class="avatar">M</div><div><b>My Medo</b><small>Personal library</small></div><button class="more">···</button></div></div>
+</aside>
+<main>
+<header class="topbar"><div class="crumb">Medo <span>/</span> <b id="current">Home</b></div><div class="topright"><label class="search">⌕ <input id="search" placeholder="Search memories…"><kbd>Ctrl K</kbd></label><button class="round" id="local">◉</button><div class="avatar small">M</div></div></header>
+<section class="view show" id="home">
+  <div class="hero"><div><div class="eyebrow"><span></span>YOUR WORLD, IN PHOTOGRAPHS</div><h1>Memories,<br><em>preserved.</em></h1><p>A quieter way to revisit the people, places, and moments that matter.</p></div><div class="seal"><span>✳</span><b>YOUR PRIVATE<br>MEMORY SPACE</b><small>EST. 2026</small></div></div>
+  <div class="stats"><article><label>PHOTOS IN LIBRARY <span>▧</span></label><strong>11 <small>items</small></strong><p>● Demo library · local files</p></article><article><label>PEOPLE DISCOVERED <span>♙</span></label><strong>1 <small>named</small></strong><p>Names are yours to confirm</p></article><article><label>MEMORIES REVIEWED <span>✓</span></label><strong>03 <small>faces</small></strong><p>Illustrative scan summary</p></article></div>
+  <div class="sectionhead"><div><label>THE COLLECTION</label><h2>A glimpse of your world</h2></div><button class="link" data-go="library">Open library ↗</button></div>
+  <div class="gallery homegallery">
+    <button class="tile" data-photo="Portrait study"><div class="image portrait"><span>PORTRAIT</span></div><div class="meta"><div><b>A moment to remember</b><small>Portrait · Illustrative</small></div><i>↗</i></div></button>
+    <button class="tile" data-photo="Friends outdoors"><div class="image friends"><span>TOGETHER</span></div><div class="meta"><div><b>Time with friends</b><small>People · Illustrative</small></div><i>↗</i></div></button>
+    <button class="tile" data-photo="Quiet landscape"><div class="image landscape"><span>OUT THERE</span></div><div class="meta"><div><b>Somewhere beautiful</b><small>Places · Illustrative</small></div><i>↗</i></div></button>
+    <button class="tile" data-photo="Family gathering"><div class="image gathering"><span>GATHERING</span></div><div class="meta"><div><b>The familiar faces</b><small>Moments · Illustrative</small></div><i>↗</i></div></button>
+  </div>
+  <div class="footnote">✳ <p><b>A note on privacy</b> — This is a visual prototype. Images and counts are demo content; your real photos are not loaded or uploaded.</p><button data-go="settings">Learn more</button></div>
+</section>
+<section class="view" id="library">
+  <div class="pagehead"><div><label>YOUR COLLECTION</label><h1>Library<span>.</span></h1><p>Every image, kept in one considered place.</p></div><button class="primary" data-go="imports">＋ Scan folder</button></div>
+  <div class="toolbar"><div class="filters"><button class="filter active" data-filter="all">All items <b>11</b></button><button class="filter" data-filter="photos">Photos</button><button class="filter" data-filter="videos">Videos</button><button class="filter" data-filter="favorites">Favorites ♡</button></div><div class="sort">Recently scanned　⌄</div></div>
+  <div class="grouphead"><span>RECENTLY DISCOVERED</span><span>DEMO CONTENT · 11 ITEMS</span></div>
+  <div class="gallery libgallery">
+    <button class="tile" data-photo="Portrait study" data-kind="photos"><div class="image portrait"></div><div class="meta"><div><b>Portrait study</b><small>JPG · Demo item</small></div><i class="favorite">♡</i></div></button>
+    <button class="tile" data-photo="Friends outdoors" data-kind="photos"><div class="image friends"></div><div class="meta"><div><b>Friends outdoors</b><small>JPG · Demo item</small></div><i class="favorite">♡</i></div></button>
+    <button class="tile" data-photo="Quiet landscape" data-kind="photos"><div class="image landscape"></div><div class="meta"><div><b>Quiet landscape</b><small>JPG · Demo item</small></div><i class="favorite">♡</i></div></button>
+    <button class="tile" data-photo="Family gathering" data-kind="photos"><div class="image gathering"></div><div class="meta"><div><b>Family gathering</b><small>JPG · Demo item</small></div><i class="favorite">♡</i></div></button>
+    <button class="tile" data-photo="City at dusk" data-kind="photos"><div class="image city"></div><div class="meta"><div><b>City at dusk</b><small>JPG · Demo item</small></div><i class="favorite">♡</i></div></button>
+    <button class="tile" data-photo="Slow morning" data-kind="photos"><div class="image coffee"></div><div class="meta"><div><b>Slow morning</b><small>JPG · Demo item</small></div><i class="favorite">♡</i></div></button>
+  </div>
+</section>
+<section class="view" id="people">
+  <div class="pagehead"><div><label>THE PEOPLE IN YOUR LIFE</label><h1>People<span>.</span></h1><p>Faces become familiar. You decide what to call them.</p></div><button class="primary" id="addperson">＋ Add person</button></div>
+  <div class="notice">✳ <div><b>Recognition is a suggestion, never a verdict.</b><p>Review face groups before naming them. These cards are illustrative and are not connected to your registry yet.</p></div></div>
+  <div class="people">
+    <article class="person"><div class="image portrait cover"></div><div class="personbody"><div class="personavatar">A</div><div class="personrow"><div><h3>Ayaan</h3><small>Named by you · Demo profile</small></div><button class="more">···</button></div><div class="personstats"><span><b>2</b> photos</span><span><b>3</b> detections</span></div><button class="personlink" data-go="library">View memories ↗</button></div></article>
+    <article class="person dashed"><div class="unknown"><span>?</span></div><div class="personbody"><div class="personrow"><div><h3>Unknown person</h3><small>Needs your review</small></div><label class="tag">REVIEW</label></div><div class="personstats"><span><b>1</b> photo</span><span><b>1</b> detection</span></div><button class="personlink" id="review">Review face ↗</button></div></article>
+  </div>
+</section>
+<section class="view" id="events">
+  <div class="pagehead"><div><label>MOMENTS, GROUPED</label><h1>Events<span>.</span></h1><p>Bring a day or occasion into focus.</p></div><button class="primary" id="createevent">＋ Create event</button></div>
+  <div class="empty"><div class="emptyart">✳</div><label>A SPACE FOR EVERY OCCASION</label><h2>Your memories, in context.</h2><p>Events will bring photos from the same occasion together. Medo will suggest groupings; you stay in control.</p><button class="secondary" data-go="library">Explore library</button></div>
+</section>
+<section class="view" id="timeline">
+  <div class="pagehead"><div><label>A CHRONOLOGY OF MOMENTS</label><h1>Timeline<span>.</span></h1><p>Review uncertain matches and follow the story of your library.</p></div><label class="tag">REVIEW QUEUE · DEMO</label></div>
+  <div class="timeline"><div class="date"><i></i><div><b>Recently scanned</b><small>Current session</small></div></div>
+    <article class="reviewrow"><div class="thumb portrait"></div><div class="reviewcopy"><label class="tag">FACE MATCH</label><h3>Possible match for Ayaan</h3><p>One detected face may belong to an existing person group.</p></div><button class="secondary reviewbtn">Review</button></article>
+    <article class="reviewrow"><div class="thumb friends"></div><div class="reviewcopy"><label class="tag">UNNAMED GROUP</label><h3>A face needs a name</h3><p>Medo found a face group that has not been confirmed.</p></div><button class="secondary reviewbtn">Review</button></article>
+    <div class="date"><i class="muted"></i><div><b>Earlier</b><small>Waiting for a library scan</small></div></div><div class="placeholder">Your real scan history will appear here when the Python engine is connected.</div>
+  </div>
+</section>
+<section class="view" id="imports">
+  <div class="pagehead"><div><label>LOCAL LIBRARY MANAGEMENT</label><h1>Scan & imports<span>.</span></h1><p>Choose what Medo should inspect. Original files stay where they are.</p></div></div>
+  <div class="scanpanel"><div class="scanhead"><div class="scanicon">⇧</div><div><h2>Scan a local folder</h2><p>Connect your existing Python scanner here in a future step.</p></div><label class="tag">NOT CONNECTED</label></div><div class="path">▰ <code>C:\medo_data</code><small>Example path</small></div><div class="progresslabel"><span>Latest scan summary</span><b>Demo results</b></div><div class="progress"><span></span></div><div class="metrics"><div><small>Photos found</small><b>11</b></div><div><small>Faces detected</small><b>3</b></div><div><small>Named groups</small><b>1</b></div></div><button class="primary full" id="startscan">▶ Start scan <small>Python bridge required</small></button><p class="fine">This prototype does not scan files yet. The page does not access your filesystem.</p></div>
+  <div class="sectionhead"><div><label>IMPORT PRINCIPLES</label><h2>Nothing moves without your say-so.</h2></div></div><div class="principles"><div><span>01</span><b>Local by default</b><p>Media stays on your device.</p></div><div><span>02</span><b>Originals protected</b><p>Scanning never edits source files.</p></div><div><span>03</span><b>You approve changes</b><p>Naming and organizing remain reviewable.</p></div></div>
+</section>
+<section class="view" id="settings">
+  <div class="pagehead"><div><label>YOUR SPACE, YOUR RULES</label><h1>Settings<span>.</span></h1><p>Shape how Medo behaves on this device.</p></div></div>
+  <div class="settings"><div class="settingnav"><button class="selected">General</button><button>Library</button><button>Recognition</button><button>Privacy</button></div><div class="settingcontent">
+    <div class="settingsection"><h2>Appearance</h2><p>Keep the workspace calm and focused.</p><div class="settingrow"><div><b>Dark cinematic theme</b><small>Burnished Amber accents</small></div><span class="toggle on"></span></div></div>
+    <div class="settingsection"><h2>Local library</h2><p>Location of the folder Medo will scan.</p><div class="settingrow"><div><b>Media folder</b><small>C:\medo_data · Example only</small></div><button class="secondary" id="changefolder">Change</button></div></div>
+    <div class="settingsection"><h2>Recognition</h2><p>Keep automated matches reviewable.</p><div class="settingrow"><div><b>Ask before naming people</b><small>Never silently assign a real name</small></div><span class="toggle on"></span></div><div class="settingrow"><div><b>Automatic folder changes</b><small>Disabled in this prototype</small></div><span class="toggle"></span></div></div>
+    <div class="settingsection"><h2>Privacy</h2><p>Medo is intended to work locally.</p><div class="privacybox"><span>●</span><div><b>Local-first architecture</b><p>This static UI has no backend and sends no photos anywhere. Images and fonts may load from external sites while online.</p></div></div></div>
+  </div></div>
+</section>
+<footer><span>MEDO <i>✳</i> PERSONAL MEMORY LIBRARY</span><span>LOCAL FIRST · YOUR MEMORIES, YOUR CONTROL</span></footer>
+</main>
+</div>
+<div class="toast" id="toast"></div><div class="backdrop" id="modal"><div class="dialog"><button class="close" id="close">×</button><label>MEDO PROTOTYPE</label><h2 id="modaltitle">Coming next.</h2><p id="modaltext">This action will be connected when the Python bridge is ready.</p><div class="dialogactions"><button class="secondary" id="cancel">Close</button><button class="primary" id="confirm">Got it</button></div></div></div>
+<script src="app.js"></script>
+</body></html>
