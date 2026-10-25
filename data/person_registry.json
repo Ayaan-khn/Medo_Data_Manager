@@ -1,0 +1,12 @@
+{
+    "people": {
+        "94085b9e-e108-400e-a656-725a2e54ac38": {
+            "name": "Test Person",
+            "embeddings": []
+        },
+        "541d47e6-9d56-42fd-8179-06d412d679eb": {
+            "name": "Ayaan",
+            "embeddings": []
+        }
+    }
+}
