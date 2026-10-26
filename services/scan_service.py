@@ -15,13 +15,15 @@ from PIL import Image, ImageOps
 from data.database import Database
 from face_detectors import FaceDetector
 from face_recognition import FaceRecognizer
-from face_recognition.face_matcher import FaceMatcher, best_profile_suggestion
+from face_recognition.face_matcher import FaceMatcher, best_profile_matches, best_profile_suggestion
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".m4v"}
 ALL_MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 QUOTA_BYTES = 100 * 1024**3
+DEFAULT_MATCH_THRESHOLD = 0.80
+SUPPORTED_MATCH_THRESHOLDS = (0.80, 0.85, 0.90)
 
 
 def _within(child: Path, parent: Path) -> bool:
@@ -52,6 +54,13 @@ class ScanService:
         self.recognizer_factory = recognizer_factory or FaceRecognizer
         self._lock = threading.RLock()
         self._jobs: dict[str, dict] = {}
+        self.db.interrupt_orphaned_jobs()
+        try:
+            threshold = round(float(self.db.get_setting("match_threshold", DEFAULT_MATCH_THRESHOLD)), 2)
+        except (TypeError, ValueError):
+            threshold = DEFAULT_MATCH_THRESHOLD
+        if threshold not in SUPPORTED_MATCH_THRESHOLDS:
+            self.db.save_setting("match_threshold", DEFAULT_MATCH_THRESHOLD)
 
     @staticmethod
     def inspect_folder(folder: str, data_root: Path | None = None) -> dict:
@@ -92,6 +101,7 @@ class ScanService:
             state = {"job_id": job_id, **summary, "status": "running", "processed": 0,
                      "total": summary["candidate_media"], "current_file": "", "errors": [],
                      "face_detections": 0, "scanned_photos": 0, "unreadable": 0,
+                     "auto_matching": False, "auto_assigned_faces": 0,
                      "completed_files": 0, "percent": 0, "started_clock": monotonic(),
                      "cancel": threading.Event()}
             self._jobs[job_id] = state
@@ -119,16 +129,24 @@ class ScanService:
                     state = candidates[-1]
                 else:
                     saved = self.db.latest_job()
-                    return saved or {"status": "idle", "processed": 0, "total": 0, "percent": 0, "errors": []}
+                    if saved:
+                        return self._restore_saved_status(saved)
+                    return {"status": "idle", "processed": 0, "total": 0, "percent": 0, "errors": []}
             else:
                 state = self._jobs.get(job_id)
                 if state is None:
                     saved = self.db.latest_job()
                     if saved and saved["job_id"] == job_id:
-                        return {**saved, "processed": saved["stats"].get("processed", 0),
-                                "total": saved["stats"].get("total", 0), "percent": saved["stats"].get("percent", 100)}
+                        return self._restore_saved_status(saved)
                     raise KeyError("Scan job was not found.")
             return {k: v for k, v in state.items() if k not in {"thread", "cancel", "started_clock"}}
+
+    @staticmethod
+    def _restore_saved_status(saved: dict) -> dict:
+        stats = saved.get("stats") or {}
+        return {**saved, **stats, "errors": [], "current_file": "",
+                "processed": stats.get("processed", 0), "total": stats.get("total", 0),
+                "percent": stats.get("percent", 100)}
 
     def _update(self, state: dict, **updates) -> None:
         with self._lock:
@@ -137,7 +155,7 @@ class ScanService:
             state["elapsed_seconds"] = round(elapsed, 1)
             total = state["total"]
             state["percent"] = int(state["processed"] * 100 / total) if total else 100
-            stats = {k: state.get(k) for k in ("candidate_photos", "videos", "unsupported_files", "processed", "total", "scanned_photos", "unreadable", "face_detections", "percent", "elapsed_seconds")}
+            stats = {k: state.get(k) for k in ("candidate_photos", "videos", "unsupported_files", "processed", "total", "scanned_photos", "unreadable", "face_detections", "auto_assigned_faces", "percent", "elapsed_seconds")}
             self.db.update_job(state["job_id"], stats, state["status"], state.get("error_summary"))
 
     def _run(self, job_id: str) -> None:
@@ -151,7 +169,10 @@ class ScanService:
         try:
             detector = self.detector_factory()
             recognizer = self.recognizer_factory()
-            threshold = float(self.db.get_setting("match_threshold", 0.55))
+            threshold = float(self.db.get_setting("match_threshold", DEFAULT_MATCH_THRESHOLD))
+            self._update(state, auto_matching=True, current_file="")
+            assigned = self._auto_assign_existing_faces(threshold, state)
+            self._update(state, auto_matching=False, auto_assigned_faces=assigned, current_file="")
             matcher = FaceMatcher(similarity_threshold=threshold, saved_profiles=self.db.profiles(include_review_groups=True))
             for index, path in enumerate(paths):
                 if state["cancel"].is_set():
@@ -167,6 +188,12 @@ class ScanService:
                 except Exception as error:
                     if path.suffix.casefold() in IMAGE_EXTENSIONS:
                         state["unreadable"] += 1
+                        try:
+                            stat = path.stat()
+                            photo_id, _ = self.db.upsert_photo(path, stat, None, None, "unreadable")
+                            self.db.replace_photo_detections(photo_id, [])
+                        except (OSError, ValueError):
+                            pass
                     errors = state["errors"]
                     if len(errors) < 100:
                         errors.append({"file": path.name, "message": str(error)[:300]})
@@ -175,10 +202,25 @@ class ScanService:
         except Exception as error:
             self._update(state, status="failed", current_file="", error_summary=str(error)[:500])
 
+    def _auto_assign_existing_faces(self, threshold: float, state: dict) -> int:
+        profiles = self.db.profiles(include_review_groups=False)
+        pending = self.db.pending_face_embeddings()
+        if not profiles or not pending:
+            return 0
+        matches = best_profile_matches([item["embedding"] for item in pending], profiles, threshold=threshold)
+        assignments = [
+            (item["detection_id"], match[0], match[1])
+            for item, match in zip(pending, matches) if match is not None
+        ]
+        changed = 0
+        for offset in range(0, len(assignments), 500):
+            changed += self.db.auto_reassign_detections(assignments[offset:offset + 500])
+            self._update(state, auto_assigned_faces=changed)
+        return changed
+
     def _scan_image(self, path: Path, stat: os.stat_result, detector, recognizer,
                     matcher: FaceMatcher, state: dict) -> None:
-        existing, unchanged = self.db.upsert_photo(path, stat, None, None, "scanned")
-        photo_id = existing
+        photo_id, unchanged = self.db.claim_photo_scan(path, stat)
         if unchanged:
             state["scanned_photos"] += 1
             with self.db.connect() as db:
@@ -190,11 +232,11 @@ class ScanService:
         # cv2.imread may fail even though the image is valid.
         image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None or image.size == 0:
-            self.db.upsert_photo(path, stat, None, None, "unreadable")
+            self.db.replace_photo_detections(photo_id, [])
+            self.db.finish_photo_scan(photo_id, "unreadable")
             state["unreadable"] += 1
             return
         height, width = image.shape[:2]
-        photo_id, _ = self.db.upsert_photo(path, stat, width, height, "scanned")
         faces = detector.detect_faces(image)
         records = []
         for face_index, face in enumerate(faces):
@@ -216,6 +258,7 @@ class ScanService:
                             "matching_score": match_score, "suggested_person_id": suggested_person_id,
                             "model_version": getattr(recognizer, "model_version", "opencv-zoo-sface-2021dec-128-v1")})
         self.db.replace_photo_detections(photo_id, records)
+        self.db.finish_photo_scan(photo_id, "scanned", width, height)
         state["scanned_photos"] += 1
         state["face_detections"] += len(faces)
         self._make_thumbnail(path, photo_id)

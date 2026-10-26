@@ -21,7 +21,7 @@ def now_utc() -> str:
 class Database:
     """Small transaction-oriented repository; each operation owns a connection."""
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, root: Path | str, legacy_registry: Path | None = None):
         self.root = Path(root).expanduser().resolve()
@@ -116,7 +116,8 @@ class Database:
                 CREATE TABLE IF NOT EXISTS scan_jobs (
                     job_id TEXT PRIMARY KEY, source_folder TEXT NOT NULL,
                     started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL,
-                    stats_json TEXT NOT NULL DEFAULT '{}', error_summary TEXT
+                    stats_json TEXT NOT NULL DEFAULT '{}', error_summary TEXT,
+                    owner_pid INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS managed_assets (
                     asset_id TEXT PRIMARY KEY, photo_id TEXT REFERENCES photos(photo_id),
@@ -139,6 +140,9 @@ class Database:
             photo_columns = {row["name"] for row in db.execute("PRAGMA table_info(photos)")}
             if "favorite" not in photo_columns:
                 db.execute("ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+            job_columns = {row["name"] for row in db.execute("PRAGMA table_info(scan_jobs)")}
+            if "owner_pid" not in job_columns:
+                db.execute("ALTER TABLE scan_jobs ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0")
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                 (self.SCHEMA_VERSION, now_utc()),
@@ -218,12 +222,60 @@ class Database:
     def start_job(self, job_id: str, source_folder: str, stats: dict[str, Any]) -> None:
         with self._lock, self.connect() as db:
             db.execute(
-                "INSERT INTO scan_jobs(job_id,source_folder,started_at,status,stats_json) VALUES(?,?,?,'running',?)",
-                (job_id, source_folder, now_utc(), json.dumps(stats)),
+                "INSERT INTO scan_jobs(job_id,source_folder,started_at,status,stats_json,owner_pid) VALUES(?,?,?,'running',?,?)",
+                (job_id, source_folder, now_utc(), json.dumps(stats), os.getpid()),
             )
 
+    @staticmethod
+    def _process_is_running(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_process = kernel32.OpenProcess
+            open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            open_process.restype = wintypes.HANDLE
+            get_exit_code = kernel32.GetExitCodeProcess
+            get_exit_code.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+            get_exit_code.restype = wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = (wintypes.HANDLE,)
+            close_handle.restype = wintypes.BOOL
+            handle = open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return ctypes.get_last_error() == 5  # Access denied means the PID still exists.
+            try:
+                exit_code = wintypes.DWORD()
+                if not get_exit_code(handle, ctypes.byref(exit_code)):
+                    return True
+                return exit_code.value == 259  # STILL_ACTIVE
+            finally:
+                close_handle(handle)
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def interrupt_orphaned_jobs(self) -> int:
+        """Mark scans left running by a process that has exited as resumable."""
+        with self._lock, self.connect() as db:
+            rows = db.execute("SELECT job_id,owner_pid FROM scan_jobs WHERE status='running'").fetchall()
+            orphaned = [row["job_id"] for row in rows if not self._process_is_running(int(row["owner_pid"] or 0))]
+            for job_id in orphaned:
+                db.execute(
+                    "UPDATE scan_jobs SET status='interrupted',finished_at=?,error_summary=? WHERE job_id=? AND status='running'",
+                    (now_utc(), "Medo closed before this scan finished. Start the same folder again to resume; completed files are kept.", job_id),
+                )
+        return len(orphaned)
+
     def update_job(self, job_id: str, stats: dict[str, Any], status: str = "running", error: str | None = None) -> None:
-        finished = now_utc() if status in {"complete", "cancelled", "failed"} else None
+        finished = now_utc() if status in {"complete", "cancelled", "failed", "interrupted"} else None
         with self._lock, self.connect() as db:
             db.execute(
                 "UPDATE scan_jobs SET stats_json=?, status=?, finished_at=COALESCE(?,finished_at), error_summary=? WHERE job_id=?",
@@ -260,6 +312,43 @@ class Database:
                  width, height, status, now_utc(), now_utc()),
             )
             return photo_id, False
+
+    def claim_photo_scan(self, path: Path, stat: os.stat_result) -> tuple[str, bool]:
+        """Mark an image as in progress; only completed unchanged images are reusable."""
+        canonical = str(path.resolve())
+        with self._lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            old = db.execute(
+                "SELECT photo_id,size_bytes,modified_ns,scan_status FROM photos WHERE source_path=?",
+                (canonical,),
+            ).fetchone()
+            if old:
+                unchanged = old["size_bytes"] == stat.st_size and old["modified_ns"] == stat.st_mtime_ns
+                if unchanged and old["scan_status"] == "scanned":
+                    return old["photo_id"], True
+                db.execute(
+                    """UPDATE photos SET filename=?,extension=?,size_bytes=?,modified_ns=?,scan_status='scanning',
+                    last_scanned_at=? WHERE photo_id=?""",
+                    (path.name, path.suffix.lower(), stat.st_size, stat.st_mtime_ns, now_utc(), old["photo_id"]),
+                )
+                return old["photo_id"], False
+            photo_id = str(uuid4())
+            db.execute(
+                """INSERT INTO photos(photo_id,source_path,filename,extension,size_bytes,modified_ns,scan_status,
+                first_seen_at,last_scanned_at) VALUES(?,?,?,?,?,?,'scanning',?,?)""",
+                (photo_id, canonical, path.name, path.suffix.lower(), stat.st_size, stat.st_mtime_ns, now_utc(), now_utc()),
+            )
+            return photo_id, False
+
+    def finish_photo_scan(self, photo_id: str, status: str, width: int | None = None,
+                          height: int | None = None) -> None:
+        if status not in {"scanned", "unreadable"}:
+            raise ValueError("Invalid completed photo scan status.")
+        with self._lock, self.connect() as db:
+            db.execute(
+                "UPDATE photos SET width=COALESCE(?,width),height=COALESCE(?,height),scan_status=?,last_scanned_at=? WHERE photo_id=?",
+                (width, height, status, now_utc(), photo_id),
+            )
 
     def profiles(self, include_review_groups: bool = True) -> list[dict[str, Any]]:
         with self._lock, self.connect() as db:
@@ -415,6 +504,51 @@ class Database:
                 db.execute("DELETE FROM photo_person WHERE photo_id=? AND person_id=? AND NOT EXISTS(SELECT 1 FROM detections WHERE photo_id=? AND person_id=?)",
                            (row["photo_id"], row["person_id"], row["photo_id"], row["person_id"]))
 
+    def pending_face_embeddings(self) -> list[dict[str, Any]]:
+        with self._lock, self.connect() as db:
+            rows = db.execute(
+                """SELECT d.detection_id,d.embedding FROM detections d JOIN people p ON p.person_id=d.person_id
+                WHERE p.identity_status='pending' AND d.embedding IS NOT NULL ORDER BY d.created_at"""
+            ).fetchall()
+        results = []
+        for row in rows:
+            try:
+                embedding = json.loads(row["embedding"])
+                if len(embedding) == 128:
+                    results.append({"detection_id": row["detection_id"], "embedding": embedding})
+            except (TypeError, json.JSONDecodeError):
+                continue
+        return results
+
+    def auto_reassign_detections(self, assignments: list[tuple[str, str, float]]) -> int:
+        """Apply confident pending-face matches to named people in one transaction."""
+        changed = 0
+        with self._lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for detection_id, person_id, score in assignments:
+                person = db.execute("SELECT identity_status FROM people WHERE person_id=?", (person_id,)).fetchone()
+                row = db.execute(
+                    """SELECT d.photo_id,d.person_id,p.identity_status FROM detections d
+                    LEFT JOIN people p ON p.person_id=d.person_id WHERE d.detection_id=?""",
+                    (detection_id,),
+                ).fetchone()
+                if (not person or person["identity_status"] != "named" or not row
+                        or row["identity_status"] != "pending" or row["person_id"] == person_id):
+                    continue
+                db.execute(
+                    "UPDATE detections SET person_id=?,review_status='reviewed',matching_score=?,suggested_person_id=NULL WHERE detection_id=?",
+                    (person_id, float(score), detection_id),
+                )
+                db.execute("INSERT OR IGNORE INTO photo_person(photo_id,person_id) VALUES(?,?)", (row["photo_id"], person_id))
+                if row["person_id"]:
+                    db.execute(
+                        "DELETE FROM photo_person WHERE photo_id=? AND person_id=? AND NOT EXISTS(SELECT 1 FROM detections WHERE photo_id=? AND person_id=?)",
+                        (row["photo_id"], row["person_id"], row["photo_id"], row["person_id"]),
+                    )
+                changed += 1
+            db.execute("DELETE FROM people WHERE identity_status='pending' AND NOT EXISTS(SELECT 1 FROM detections WHERE person_id=people.person_id)")
+        return changed
+
     def split_detection(self, detection_id: str) -> str:
         person_id = str(uuid4())
         with self._lock, self.connect() as db:
@@ -435,7 +569,7 @@ class Database:
                 """SELECT p.person_id,p.identity_status,COUNT(d.detection_id) AS detection_count,
                 COUNT(DISTINCT d.photo_id) AS photo_count,MIN(d.photo_id) AS photo_id,MIN(d.detection_id) AS detection_id
                 FROM people p JOIN detections d ON d.person_id=p.person_id
-                WHERE p.identity_status IN ('pending','unknown') GROUP BY p.person_id ORDER BY p.created_at"""
+                WHERE p.identity_status='pending' GROUP BY p.person_id ORDER BY p.created_at"""
             ).fetchall()
         return [dict(row) for row in rows]
 

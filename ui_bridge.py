@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 from app_config import save_config
 from data.database import Database
 from services.organizer_service import OrganizerService
-from services.scan_service import ScanService
+from services.scan_service import DEFAULT_MATCH_THRESHOLD, SUPPORTED_MATCH_THRESHOLDS, ScanService
 from services.search_service import SearchService
 from services.slideshow_service import SlideshowService
 
@@ -58,14 +58,14 @@ class UIBridge:
     def get_settings(self):
         return {"data_root": str(self.database.root), "source_folder": self.selected_source,
                 "quota_bytes": 100 * 1024**3, "notice": self.startup_notice,
-                "match_threshold": self.database.get_setting("match_threshold", 0.55),
+                "match_threshold": self.database.get_setting("match_threshold", DEFAULT_MATCH_THRESHOLD),
                 "offline": True, "model_assets": ["YuNet", "SFace"]}
 
     def set_match_threshold(self, threshold):
         try:
             value = float(threshold)
-            if value not in {0.55, 0.60, 0.65}:
-                return self._error("Choose a supported confidence threshold.")
+            if value not in SUPPORTED_MATCH_THRESHOLDS:
+                return self._error("Choose a supported similarity threshold.")
             self.database.save_setting("match_threshold", value)
             return self._ok(match_threshold=value)
         except Exception as error:

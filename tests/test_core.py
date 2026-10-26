@@ -137,13 +137,15 @@ class MedoCoreTests(unittest.TestCase):
         self.db.mark_group_unknown("unknown-b")
         self.db.assign_group("pending-a", "Ayaan", "friend")
         queue = {item["person_id"]: item for item in self.db.review_queue()}
-        self.assertEqual(queue["unknown-b"]["identity_status"], "unknown")
+        self.assertNotIn("unknown-b", queue)
+        self.assertEqual(self.db.person("unknown-b")["identity_status"], "unknown")
         self.assertNotIn("pending-a", queue)
         self.assertEqual(self.db.person("pending-a")["photo_count"], 1)
         self.assertEqual(self.db.person("pending-a")["detection_count"], 1)
         reopened = Database(self.data_root)
         self.assertEqual(reopened.person("pending-a")["relation"], "friend")
-        self.assertEqual(reopened.review_queue()[0]["person_id"], "unknown-b")
+        self.assertEqual(reopened.person("unknown-b")["identity_status"], "unknown")
+        self.assertEqual(reopened.review_queue(), [])
 
     def test_photo_person_counts_are_unique_and_mixed_is_structured(self):
         photo = make_photo(self.source / "same.jpg")
