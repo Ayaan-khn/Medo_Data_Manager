@@ -23,19 +23,19 @@ from services.slideshow_service import SlideshowService
 
 class UIBridge:
     def __init__(self, database: Database, config: dict, startup_notice: str | None = None):
-        self.database = database
+        self._database = database
         self.config = config
         self.startup_notice = startup_notice
         self.selected_source = config.get("source_folder")
         self.selected_export = None
-        self.window = None
+        self._window = None
         self._bind_services()
 
     def _bind_services(self):
-        self.scan_service = ScanService(self.database)
-        self.search_service = SearchService(self.database)
-        self.organizer_service = OrganizerService(self.database)
-        self.slideshow_service = SlideshowService(self.database)
+        self._scan_service = ScanService(self._database)
+        self._search_service = SearchService(self._database)
+        self._organizer_service = OrganizerService(self._database)
+        self._slideshow_service = SlideshowService(self._database)
 
     @staticmethod
     def _ok(**data):
@@ -46,19 +46,19 @@ class UIBridge:
         return {"success": False, "error": str(error)[:500] or "The operation failed."}
 
     def _folder_dialog(self):
-        if not self.window:
+        if not self._window:
             raise RuntimeError("The desktop window is not ready yet.")
         import webview
-        result = self.window.create_file_dialog(webview.FOLDER_DIALOG, allow_multiple=False)
+        result = self._window.create_file_dialog(webview.FOLDER_DIALOG, allow_multiple=False)
         return Path(result[0]).resolve() if result else None
 
     def startup(self):
-        return self._ok(dashboard=self.database.dashboard(), settings=self.get_settings(), notice=self.startup_notice)
+        return self._ok(dashboard=self._database.dashboard(), settings=self.get_settings(), notice=self.startup_notice)
 
     def get_settings(self):
-        return {"data_root": str(self.database.root), "source_folder": self.selected_source,
+        return {"data_root": str(self._database.root), "source_folder": self.selected_source,
                 "quota_bytes": 100 * 1024**3, "notice": self.startup_notice,
-                "match_threshold": self.database.get_setting("match_threshold", DEFAULT_MATCH_THRESHOLD),
+                "match_threshold": self._database.get_setting("match_threshold", DEFAULT_MATCH_THRESHOLD),
                 "offline": True, "model_assets": ["YuNet", "SFace"]}
 
     def set_match_threshold(self, threshold):
@@ -66,7 +66,7 @@ class UIBridge:
             value = float(threshold)
             if value not in SUPPORTED_MATCH_THRESHOLDS:
                 return self._error("Choose a supported similarity threshold.")
-            self.database.save_setting("match_threshold", value)
+            self._database.save_setting("match_threshold", value)
             return self._ok(match_threshold=value)
         except Exception as error:
             return self._error(error)
@@ -76,7 +76,7 @@ class UIBridge:
             path = self._folder_dialog()
             if not path:
                 return self._ok(cancelled=True)
-            summary = ScanService.inspect_folder(str(path), self.database.root)
+            summary = ScanService.inspect_folder(str(path), self._database.root)
             self.selected_source = str(path)
             self.config["source_folder"] = str(path)
             save_config(self.config)
@@ -88,7 +88,7 @@ class UIBridge:
         try:
             if not self.selected_source:
                 return self._error("Choose a source folder first.")
-            return self._ok(summary=ScanService.inspect_folder(self.selected_source, self.database.root))
+            return self._ok(summary=ScanService.inspect_folder(self.selected_source, self._database.root))
         except Exception as error:
             return self._error(error)
 
@@ -96,51 +96,51 @@ class UIBridge:
         try:
             if not self.selected_source:
                 return self._error("Choose a source photo folder first.")
-            return self._ok(job=self.scan_service.start_scan(self.selected_source))
+            return self._ok(job=self._scan_service.start_scan(self.selected_source))
         except Exception as error:
             return self._error(error)
 
     def get_scan_status(self, job_id=None):
         try:
-            return self._ok(job=self.scan_service.get_status(job_id))
+            return self._ok(job=self._scan_service.get_status(job_id))
         except Exception as error:
             return self._error(error)
 
     def cancel_scan(self, job_id):
         try:
-            return self._ok(job=self.scan_service.cancel_scan(str(job_id)))
+            return self._ok(job=self._scan_service.cancel_scan(str(job_id)))
         except Exception as error:
             return self._error(error)
 
     def get_dashboard(self):
         try:
-            result = self.database.dashboard()
-            result["data_root"] = str(self.database.root)
+            result = self._database.dashboard()
+            result["data_root"] = str(self._database.root)
             return self._ok(dashboard=result)
         except Exception as error:
             return self._error(error)
 
     def get_people(self):
         try:
-            return self._ok(people=self.database.people())
+            return self._ok(people=self._database.people())
         except Exception as error:
             return self._error(error)
 
     def get_tags(self):
         try:
-            return self._ok(tags=self.database.all_tags())
+            return self._ok(tags=self._database.all_tags())
         except Exception as error:
             return self._error(error)
 
     def get_slideshows(self):
         try:
-            return self._ok(slideshows=self.database.slideshows())
+            return self._ok(slideshows=self._database.slideshows())
         except Exception as error:
             return self._error(error)
 
     def get_slideshow(self, slideshow_id):
         try:
-            slideshow = self.database.get_slideshow(str(slideshow_id))
+            slideshow = self._database.get_slideshow(str(slideshow_id))
             if not slideshow: return self._error("Saved slideshow was not found.")
             return self._ok(slideshow=slideshow)
         except Exception as error:
@@ -148,23 +148,23 @@ class UIBridge:
 
     def get_person(self, person_id):
         try:
-            person = self.database.person(str(person_id))
+            person = self._database.person(str(person_id))
             if not person: return self._error("Person was not found.")
-            detections = self.database.detections_for_person(person["person_id"])
+            detections = self._database.detections_for_person(person["person_id"])
             return self._ok(person=person, detections=detections)
         except Exception as error:
             return self._error(error)
 
     def rename_person(self, person_id, name, relation=None):
         try:
-            self.database.rename_person(str(person_id), str(name), str(relation or ""))
-            return self._ok(person=self.database.person(str(person_id)))
+            self._database.rename_person(str(person_id), str(name), str(relation or ""))
+            return self._ok(person=self._database.person(str(person_id)))
         except Exception as error:
             return self._error(error)
 
     def get_review_queue(self):
         try:
-            queue = self.database.review_queue()
+            queue = self._database.review_queue()
             return self._ok(queue=queue, count=len(queue))
         except Exception as error:
             return self._error(error)
@@ -172,19 +172,19 @@ class UIBridge:
     def get_review_item(self, group_id, index=0):
         try:
             group_id = str(group_id)
-            detections = self.database.detections_for_person(group_id)
+            detections = self._database.detections_for_person(group_id)
             if not detections:
                 return self._error("This review group no longer has detections.")
             index = int(index) % len(detections)
             item = detections[index]
-            photo = self.database.get_photo(item["photo_id"])
+            photo = self._database.get_photo(item["photo_id"])
             image_url, width, height = self._image_data_url(Path(photo["source_path"]), max_size=(1600, 1200))
-            all_faces = [face for face in self.database.detections_for_person(group_id) if face["photo_id"] == item["photo_id"]]
-            suggestion = self.database.person(item.get("suggested_person_id")) if item.get("suggested_person_id") else None
+            all_faces = [face for face in self._database.detections_for_person(group_id) if face["photo_id"] == item["photo_id"]]
+            suggestion = self._database.person(item.get("suggested_person_id")) if item.get("suggested_person_id") else None
             return self._ok(group_id=group_id, index=index, total=len(detections), filename=photo["filename"],
                             image=image_url, width=width, height=height, bbox=item["bbox"],
                             detection_id=item["detection_id"], examples=len(detections), face_count=len(all_faces),
-                            status=self.database.person(group_id)["identity_status"],
+                            status=self._database.person(group_id)["identity_status"],
                             suggestion={"name": suggestion["display_name"], "person_id": suggestion["person_id"],
                                         "score": item.get("matching_score")} if suggestion and suggestion.get("display_name") else None)
         except Exception as error:
@@ -193,13 +193,13 @@ class UIBridge:
     def assign_person(self, group_id, name="", relation="", person_id=None):
         try:
             group_id = str(group_id)
-            queued = {item["person_id"] for item in self.database.review_queue()}
+            queued = {item["person_id"] for item in self._database.review_queue()}
             if group_id not in queued: return self._error("This group is no longer waiting for review.")
             existing_id = str(person_id) if person_id else None
             if existing_id:
-                person = self.database.person(existing_id)
+                person = self._database.person(existing_id)
                 if not person or person["identity_status"] != "named": return self._error("Choose an existing named person.")
-            result_id = self.database.assign_group(group_id, str(name) if str(name).strip() else None,
+            result_id = self._database.assign_group(group_id, str(name) if str(name).strip() else None,
                                                    str(relation) if str(relation).strip() else None, existing_id)
             return self._ok(person_id=result_id)
         except Exception as error:
@@ -207,14 +207,14 @@ class UIBridge:
 
     def mark_unknown(self, group_id):
         try:
-            self.database.mark_group_unknown(str(group_id))
+            self._database.mark_group_unknown(str(group_id))
             return self._ok(group_id=str(group_id), status="unknown")
         except Exception as error:
             return self._error(error)
 
     def skip_review(self, group_id):
         try:
-            person = self.database.person(str(group_id))
+            person = self._database.person(str(group_id))
             if not person or person["identity_status"] != "pending": return self._error("This group is not pending review.")
             return self._ok(group_id=str(group_id), status="pending")
         except Exception as error:
@@ -222,38 +222,38 @@ class UIBridge:
 
     def unassign_detection(self, detection_id):
         try:
-            return self._ok(group_id=self.database.unassign_detection(str(detection_id)))
+            return self._ok(group_id=self._database.unassign_detection(str(detection_id)))
         except Exception as error:
             return self._error(error)
 
     def assign_detection(self, detection_id, person_id):
         try:
-            self.database.reassign_detection(str(detection_id), str(person_id))
+            self._database.reassign_detection(str(detection_id), str(person_id))
             return self._ok(person_id=str(person_id))
         except Exception as error:
             return self._error(error)
 
     def split_detection(self, detection_id):
         try:
-            return self._ok(group_id=self.database.split_detection(str(detection_id)))
+            return self._ok(group_id=self._database.split_detection(str(detection_id)))
         except Exception as error:
             return self._error(error)
 
     def search(self, query):
         try:
-            return self._ok(**self.search_service.search(str(query)))
+            return self._ok(**self._search_service.search(str(query)))
         except Exception as error:
             return self._error(error)
 
     def get_suggestions(self, query):
         try:
-            return self._ok(suggestions=self.search_service.suggestions(str(query)))
+            return self._ok(suggestions=self._search_service.suggestions(str(query)))
         except Exception as error:
             return self._error(error)
 
     def get_photos(self, query="", person_id=None, tag=None, kind="all"):
         try:
-            photos = self.database.photos(str(query), str(person_id) if person_id else None,
+            photos = self._database.photos(str(query), str(person_id) if person_id else None,
                                           str(tag) if tag else None, str(kind), limit=1000)
             return self._ok(photos=photos)
         except Exception as error:
@@ -261,9 +261,9 @@ class UIBridge:
 
     def get_thumbnail(self, photo_id):
         try:
-            photo = self.database.get_photo(str(photo_id))
+            photo = self._database.get_photo(str(photo_id))
             if not photo: return self._error("Photo was not found.")
-            thumbnail = self.database.root / "thumbnails" / f"{photo['photo_id']}.jpg"
+            thumbnail = self._database.root / "thumbnails" / f"{photo['photo_id']}.jpg"
             path = thumbnail if thumbnail.is_file() else Path(photo["source_path"])
             url, _, _ = self._image_data_url(path, max_size=(720, 720))
             return self._ok(image=url)
@@ -283,7 +283,7 @@ class UIBridge:
 
     def set_favorite(self, photo_id, favorite):
         try:
-            self.database.set_photo_favorite(str(photo_id), bool(favorite))
+            self._database.set_photo_favorite(str(photo_id), bool(favorite))
             return self._ok(photo_id=str(photo_id), favorite=bool(favorite))
         except Exception as error:
             return self._error(error)
@@ -292,14 +292,14 @@ class UIBridge:
         try:
             safe_ids = [str(item) for item in photo_ids]
             for photo_id in safe_ids:
-                if not self.database.get_photo(photo_id): return self._error("A selected photo was not found.")
-            return self._ok(result=self.search_service.tag(safe_ids, str(label), str(tag_type)))
+                if not self._database.get_photo(photo_id): return self._error("A selected photo was not found.")
+            return self._ok(result=self._search_service.tag(safe_ids, str(label), str(tag_type)))
         except Exception as error:
             return self._error(error)
 
     def get_memory(self):
         try:
-            photos = self.slideshow_service.memory(10)
+            photos = self._slideshow_service.memory(10)
             return self._ok(photos=photos, requested=10)
         except Exception as error:
             return self._error(error)
@@ -307,25 +307,25 @@ class UIBridge:
     def save_slideshow(self, name, photo_ids, theme="dark", interval=5):
         try:
             safe_ids = list(dict.fromkeys(str(item) for item in photo_ids))
-            if any(not self.database.get_photo(item) for item in safe_ids): return self._error("A selected photo was not found.")
-            return self._ok(slideshow=self.slideshow_service.save(str(name), safe_ids, str(theme), int(interval)))
+            if any(not self._database.get_photo(item) for item in safe_ids): return self._error("A selected photo was not found.")
+            return self._ok(slideshow=self._slideshow_service.save(str(name), safe_ids, str(theme), int(interval)))
         except Exception as error:
             return self._error(error)
 
     def preview_organization(self, photo_ids=None, person_id=None):
         try:
             safe_ids = [str(item) for item in (photo_ids or [])]
-            if any(not self.database.get_photo(item) for item in safe_ids): return self._error("A selected photo was not found.")
-            if person_id and not self.database.person(str(person_id)): return self._error("Person was not found.")
-            return self._ok(preview=self.organizer_service.preview(safe_ids, str(person_id) if person_id else None))
+            if any(not self._database.get_photo(item) for item in safe_ids): return self._error("A selected photo was not found.")
+            if person_id and not self._database.person(str(person_id)): return self._error("Person was not found.")
+            return self._ok(preview=self._organizer_service.preview(safe_ids, str(person_id) if person_id else None))
         except Exception as error:
             return self._error(error)
 
     def organize_selected(self, photo_ids):
         try:
             safe_ids = list(dict.fromkeys(str(item) for item in photo_ids))
-            if any(not self.database.get_photo(item) for item in safe_ids): return self._error("A selected photo was not found.")
-            return self._ok(result=self.organizer_service.copy_selected(safe_ids))
+            if any(not self._database.get_photo(item) for item in safe_ids): return self._error("A selected photo was not found.")
+            return self._ok(result=self._organizer_service.copy_selected(safe_ids))
         except Exception as error:
             return self._error(error)
 
@@ -349,7 +349,7 @@ class UIBridge:
             export_dir.mkdir(exist_ok=False)
             exported = []
             for photo_id in safe_ids:
-                photo = self.database.get_photo(photo_id)
+                photo = self._database.get_photo(photo_id)
                 if not photo: raise ValueError("A selected photo was not found.")
                 source = Path(photo["source_path"])
                 if not source.is_file(): raise FileNotFoundError(f"Source is missing: {source.name}")
@@ -377,14 +377,14 @@ class UIBridge:
         try:
             destination = self._folder_dialog()
             if not destination: return self._ok(cancelled=True)
-            current = self.database.root.resolve()
+            current = self._database.root.resolve()
             if destination == current: return self._ok(data_root=str(current), changed=False)
             source = Path(self.selected_source).resolve() if self.selected_source else None
             if source and (destination == source or source in destination.parents or destination in source.parents):
                 return self._error("Choose a managed root separate from the source photo folder.")
             if current in destination.parents or destination in current.parents:
                 return self._error("Choose a separate folder outside the current Medo data root.")
-            if any(job.get("status") == "running" for job in self.scan_service._jobs.values()):
+            if any(job.get("status") == "running" for job in self._scan_service._jobs.values()):
                 return self._error("Wait for the current scan to finish before changing the managed root.")
             if destination.exists() and any(destination.iterdir()):
                 return self._error("Choose an empty folder so Medo will not overwrite other files.")
@@ -408,7 +408,7 @@ class UIBridge:
             config = self.config
             config["data_root"] = str(destination)
             save_config(config)
-            self.database = Database(destination)
+            self._database = Database(destination)
             self._bind_services()
             return self._ok(data_root=str(destination), changed=True,
                             message="Medo copied and verified its managed library. The previous folder was kept untouched.")
@@ -417,29 +417,29 @@ class UIBridge:
 
     def import_legacy_registry(self):
         try:
-            if not self.window:
+            if not self._window:
                 return self._error("The desktop window is not ready yet.")
             import webview
-            selected = self.window.create_file_dialog(
+            selected = self._window.create_file_dialog(
                 webview.OPEN_DIALOG, allow_multiple=False,
                 file_types=("JSON files (*.json)",),
             )
             if not selected:
                 return self._ok(cancelled=True)
             source = Path(selected[0]).resolve()
-            imported = self.database.migrate_legacy_registry(source)
+            imported = self._database.migrate_legacy_registry(source)
             return self._ok(imported=imported, source=str(source),
-                            backup=str(self.database.app_data / "person_registry.legacy-backup.json"),
+                            backup=str(self._database.app_data / "person_registry.legacy-backup.json"),
                             message="Registry import checked and backed up. The selected JSON file was left unchanged.")
         except Exception as error:
             return self._error(error)
 
     def get_storage_usage(self):
         try:
-            dashboard = self.database.dashboard()
+            dashboard = self._database.dashboard()
             return self._ok(usage={"used_bytes": dashboard["managed_bytes"], "quota_bytes": dashboard["quota_bytes"],
                                    "remaining_bytes": max(0, dashboard["quota_bytes"] - dashboard["managed_bytes"]),
-                                   "data_root": str(self.database.root)})
+                                   "data_root": str(self._database.root)})
         except Exception as error:
             return self._error(error)
 

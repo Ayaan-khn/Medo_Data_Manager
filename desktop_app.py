@@ -47,7 +47,7 @@ def main() -> int:
         "Medo Manager", ui_file.as_uri(), js_api=bridge, width=1420, height=900,
         min_size=(960, 640), background_color="#171615",
     )
-    bridge.window = window
+    bridge._window = window
     webview.start(debug=bool(config.get("debug", False)), private_mode=False)
     return 0
 
