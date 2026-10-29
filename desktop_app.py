@@ -88,3 +88,4 @@ if __name__ == "__main__":
         except Exception:
             print(f"Medo Manager could not start: {error}", file=sys.stderr)
         raise SystemExit(1)
+#adding streak here
