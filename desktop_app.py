@@ -70,7 +70,7 @@ def smoke_test() -> int:
         if not result.get("success") or result["dashboard"]["photos"]:
             raise RuntimeError("The local database startup check failed.")
     return 0
-
+#data added
 
 if __name__ == "__main__":
     if "--smoke-test" in sys.argv:
